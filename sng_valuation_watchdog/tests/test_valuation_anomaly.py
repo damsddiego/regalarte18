@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from datetime import timedelta
 
-from odoo import fields
+from odoo import Command, fields
 from odoo.tests import TransactionCase, tagged
 
 
@@ -89,3 +89,79 @@ class TestValuationAnomaly(TransactionCase):
         self.assertTrue(mail)
         self.assertIn("TEST-VIG-MARGEN", mail.body_html)
         self.assertIn("action-sng_valuation_watchdog.action_valuation_anomaly", mail.body_html)
+
+    def _producto_valoracion_automatica(self):
+        categ = self.env["product.category"].search([("property_valuation", "=", "real_time")], limit=1)
+        if not categ or not self.company.anglo_saxon_accounting:
+            self.skipTest("La base no tiene valoración automática con esquema anglosajón.")
+        return self.env["product.product"].create({
+            "name": "Prueba vigilante nota de crédito",
+            "default_code": "TEST-VIG-NC",
+            "type": "consu",
+            "is_storable": True,
+            "categ_id": categ.id,
+            "list_price": 1000.0,
+            "standard_price": 400.0,
+        })
+
+    def test_nota_de_credito_sin_entrada_a_bodega(self):
+        product = self._producto_valoracion_automatica()
+        partner = self.env["res.partner"].create({"name": "Cliente prueba vigilante NC"})
+        if "frm_ws_ambiente" in self.company._fields:
+            # Sin factura electrónica: la prueba solo necesita el asiento de la nota de crédito.
+            self.company.frm_ws_ambiente = "disabled"
+        nota = self.env["account.move"].create({
+            "move_type": "out_refund",
+            "partner_id": partner.id,
+            "invoice_date": fields.Date.context_today(self.watchdog),
+            "invoice_origin": "RET/PRUEBA/0001",
+            "invoice_line_ids": [Command.create({
+                "product_id": product.id, "quantity": 3, "price_unit": 1000.0, "tax_ids": [],
+            })],
+        })
+        nota.action_post()
+        self.assertTrue(nota.line_ids.filtered(lambda l: l.display_type == "cogs"))
+
+        self.watchdog._refresh_anomalies(self.company, 0.8)
+        line = self._lines(product, "nc_sin_entrada")
+        self.assertEqual(len(line), 1)
+        self.assertEqual(line.qty_valorada, 3)
+        self.assertEqual(line.qty_fisica, 0)
+        self.assertEqual(line.diferencia, 3)
+        self.assertAlmostEqual(line.valor, 1200.0, places=2)
+        self.assertIn("RET/PRUEBA/0001", line.reference)
+
+        # Entra a bodega solo una parte: sigue faltando el resto.
+        self._entrada_desde_cliente(product, 1, "RET/PRUEBA/0001")
+        self.watchdog._refresh_anomalies(self.company, 0.8)
+        line = self._lines(product, "nc_sin_entrada")
+        self.assertEqual(line.diferencia, 2)
+        self.assertAlmostEqual(line.valor, 800.0, places=2)
+
+        # Entra el resto: la anomalía desaparece.
+        self._entrada_desde_cliente(product, 2, "RET/PRUEBA/0001")
+        self.watchdog._refresh_anomalies(self.company, 0.8)
+        self.assertFalse(self._lines(product, "nc_sin_entrada"))
+
+    def _entrada_desde_cliente(self, product, qty, origin):
+        warehouse = self.env["stock.warehouse"].search([("company_id", "=", self.company.id)], limit=1)
+        picking = self.env["stock.picking"].create({
+            "picking_type_id": warehouse.in_type_id.id,
+            "location_id": self.env.ref("stock.stock_location_customers").id,
+            "location_dest_id": self.stock_loc.id,
+            "origin": origin,
+            "move_ids": [Command.create({
+                "name": product.display_name,
+                "product_id": product.id,
+                "product_uom_qty": qty,
+                "product_uom": product.uom_id.id,
+                "location_id": self.env.ref("stock.stock_location_customers").id,
+                "location_dest_id": self.stock_loc.id,
+            })],
+        })
+        picking.action_confirm()
+        picking.move_ids.quantity = qty
+        picking.move_ids.picked = True
+        picking._action_done()
+        self.assertEqual(picking.state, "done")
+        return picking

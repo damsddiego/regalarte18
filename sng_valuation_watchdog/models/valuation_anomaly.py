@@ -19,6 +19,7 @@ class ValuationAnomaly(models.Model):
             ("margen", "Costo ≥ umbral del precio de venta"),
             ("costo_cero", "Stock con costo en 0"),
             ("svl_negativa", "Cantidad valorada negativa"),
+            ("nc_sin_entrada", "Nota de crédito sin entrada a bodega"),
         ],
         string="Problema",
         required=True,

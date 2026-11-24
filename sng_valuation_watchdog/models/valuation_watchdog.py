@@ -11,7 +11,9 @@ PARAM_COST_PRICE_RATIO = "sng_valuation_watchdog.cost_price_ratio"  # costo/prec
 PARAM_MAX_ROWS = "sng_valuation_watchdog.max_rows"
 
 # Orden de las secciones en el correo y en la pantalla
-CHECK_ORDER = ["descuadre", "entrada_precio_venta", "margen", "costo_cero", "svl_negativa"]
+CHECK_ORDER = ["descuadre", "entrada_precio_venta", "margen", "costo_cero", "svl_negativa", "nc_sin_entrada"]
+# Días hacia atrás que se revisan las notas de crédito de devolución
+NC_DIAS = 120
 
 
 class ValuationWatchdog(models.AbstractModel):
@@ -165,6 +167,83 @@ class ValuationWatchdog(models.AbstractModel):
     # ------------------------------------------------------------------
 
     @api.model
+    def _check_nc_sin_entrada(self, company):
+        """Notas de crédito de cliente con mercadería que reversaron costo de ventas
+        (valoración automática) sin que esa mercadería haya entrado a bodega.
+
+        La nota de crédito debita la cuenta de inventario en tránsito y solo la
+        compensa la entrada desde el cliente. Si la entrada nunca se hace, queda
+        costo reversado sin mercadería. La entrada se busca por el documento de
+        origen de la nota de crédito (devoluciones RET/... de sng_return) y por las
+        líneas de la orden de venta ligadas a la nota.
+        """
+        self.env.cr.execute(
+            """
+            WITH nc AS (
+                SELECT COALESCE(NULLIF(m.invoice_origin, ''), m.name) AS origen,
+                       l.product_id,
+                       MIN(m.commercial_partner_id) AS partner_id,
+                       string_agg(DISTINCT m.name, ', ') AS ncs,
+                       SUM(l.quantity) AS q_nc,
+                       array_agg(l.id) AS line_ids,
+                       array_agg(DISTINCT m.id) AS move_ids
+                  FROM account_move m
+                  JOIN account_move_line l ON l.move_id = m.id AND l.display_type = 'product'
+                  JOIN product_product pp ON pp.id = l.product_id
+                  JOIN product_template pt ON pt.id = pp.product_tmpl_id
+                 WHERE m.company_id = %(company)s AND m.move_type = 'out_refund' AND m.state = 'posted'
+                   AND pt.is_storable AND l.quantity > 0
+                   AND m.date >= CURRENT_DATE - %(dias)s
+                   AND EXISTS (SELECT 1 FROM account_move_line c
+                                WHERE c.move_id = m.id AND c.display_type = 'cogs')
+                 GROUP BY 1, 2),
+            ret_origen AS (
+                SELECT sp.origin, sm.product_id, SUM(sm.quantity) AS q
+                  FROM stock_move sm
+                  JOIN stock_picking sp ON sp.id = sm.picking_id
+                  JOIN stock_location ls ON ls.id = sm.location_id
+                 WHERE sm.company_id = %(company)s AND sm.state = 'done'
+                   AND ls.usage = 'customer' AND sp.origin IS NOT NULL
+                 GROUP BY 1, 2),
+            cruce AS (
+                SELECT nc.*, COALESCE(ro.q, 0) AS q_origen,
+                       COALESCE((SELECT SUM(sm.quantity)
+                                   FROM stock_move sm
+                                   JOIN stock_location ls ON ls.id = sm.location_id
+                                  WHERE sm.state = 'done' AND ls.usage = 'customer'
+                                    AND sm.product_id = nc.product_id
+                                    AND sm.sale_line_id IN (
+                                        SELECT r.order_line_id FROM sale_order_line_invoice_rel r
+                                         WHERE r.invoice_line_id = ANY(nc.line_ids))), 0) AS q_orden,
+                       COALESCE((SELECT SUM(c.debit) FROM account_move_line c
+                                  WHERE c.move_id = ANY(nc.move_ids) AND c.display_type = 'cogs'
+                                    AND c.product_id = nc.product_id), 0) AS costo
+                  FROM nc
+                  LEFT JOIN ret_origen ro ON ro.origin = nc.origen AND ro.product_id = nc.product_id)
+            SELECT c.product_id, pp.default_code, pt.name->>'es_CR', pt.name->>'en_US',
+                   c.origen, c.ncs, rp.name, c.q_nc, GREATEST(c.q_origen, c.q_orden),
+                   c.q_nc - GREATEST(c.q_origen, c.q_orden),
+                   c.costo * (c.q_nc - GREATEST(c.q_origen, c.q_orden)) / c.q_nc
+              FROM cruce c
+              JOIN product_product pp ON pp.id = c.product_id
+              JOIN product_template pt ON pt.id = pp.product_tmpl_id
+              LEFT JOIN res_partner rp ON rp.id = c.partner_id
+             WHERE c.q_nc - GREATEST(c.q_origen, c.q_orden) > 0.01
+             ORDER BY c.origen, pp.default_code
+            """,
+            {"company": company.id, "dias": NC_DIAS},
+        )
+        rows = []
+        for pid, code, name_cr, name_en, origen, ncs, partner, q_nc, q_ent, falta, costo in self.env.cr.fetchall():
+            partes = [origen] if origen != ncs else []
+            partes += [_("NC %s", ncs), partner or ""]
+            rows.append({
+                "product_id": pid, "code": code or "", "name": name_cr or name_en or "",
+                "reference": " · ".join(p for p in partes if p)[:250],
+                "qty_valorada": q_nc, "qty_fisica": q_ent, "diferencia": falta, "valor": costo,
+            })
+        return rows
+
     def _get_ratio(self):
         try:
             return float(self.env["ir.config_parameter"].sudo().get_param(PARAM_COST_PRICE_RATIO, "0.8"))
@@ -180,6 +259,7 @@ class ValuationWatchdog(models.AbstractModel):
             "margen": self._check_costo_vs_precio(company, ratio),
             "costo_cero": self._check_stock_sin_costo(company),
             "svl_negativa": self._check_svl_negativa(company),
+            "nc_sin_entrada": self._check_nc_sin_entrada(company),
         }
 
     def _section_meta(self, key, ratio):
@@ -213,6 +293,13 @@ class ValuationWatchdog(models.AbstractModel):
                 [_("Código"), _("Producto"), _("Cant. valorada"), _("Valor")],
                 lambda r: (r["code"], r["name"], qty(r["qty_valorada"]), money(r["valor"])),
             ),
+            "nc_sin_entrada": (
+                _("Notas de crédito de devolución sin entrada de la mercadería a bodega"),
+                [_("Devolución / nota de crédito"), _("Código"), _("Producto"), _("Cant. en NC"),
+                 _("Entró a bodega"), _("Falta"), _("Costo reversado")],
+                lambda r: (r["reference"], r["code"], r["name"], qty(r["qty_valorada"]),
+                           qty(r["qty_fisica"]), qty(r["diferencia"]), money(r["valor"])),
+            ),
         }
         return meta[key]
 
@@ -227,7 +314,10 @@ class ValuationWatchdog(models.AbstractModel):
 
         Anomaly = self.env["sng.valuation.anomaly"].sudo()
         existing = Anomaly.search([("company_id", "=", company.id)])
-        by_key = {(a.anomaly_type, a.product_id.id, a.move_id.id or False): a for a in existing}
+        by_key = {
+            (a.anomaly_type, a.product_id.id, a.move_id.id or False, a.reference or False): a
+            for a in existing
+        }
         now = fields.Datetime.now()
         today = fields.Date.context_today(self)
         kept = Anomaly.browse()
@@ -243,7 +333,7 @@ class ValuationWatchdog(models.AbstractModel):
                     "reference": row.get("reference") or False,
                     "last_refresh": now,
                 }
-                ident = (key, row["product_id"], row.get("move_id") or False)
+                ident = (key, row["product_id"], row.get("move_id") or False, row.get("reference") or False)
                 rec = by_key.get(ident)
                 if rec:
                     rec.write(vals)

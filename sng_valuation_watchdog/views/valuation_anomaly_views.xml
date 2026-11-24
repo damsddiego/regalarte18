@@ -13,10 +13,10 @@
                 <field name="default_code"/>
                 <field name="product_id"/>
                 <field name="categ_id" optional="hide"/>
-                <field name="reference" optional="hide"/>
+                <field name="reference" optional="show"/>
                 <field name="qty_fisica" optional="show"/>
                 <field name="qty_valorada" optional="show"/>
-                <field name="diferencia" optional="hide"/>
+                <field name="diferencia" optional="show"/>
                 <field name="costo" optional="show"/>
                 <field name="precio_venta" optional="show"/>
                 <field name="margen_pct" optional="show"/>
@@ -78,6 +78,7 @@
                 <filter name="f_margen" string="Margen anómalo" domain="[('anomaly_type', '=', 'margen')]"/>
                 <filter name="f_costo_cero" string="Costo en 0" domain="[('anomaly_type', '=', 'costo_cero')]"/>
                 <filter name="f_svl_negativa" string="Valorado negativo" domain="[('anomaly_type', '=', 'svl_negativa')]"/>
+                <filter name="f_nc_sin_entrada" string="Nota de crédito sin entrada" domain="[('anomaly_type', '=', 'nc_sin_entrada')]"/>
                 <separator/>
                 <filter name="f_mas_7_dias" string="Más de 7 días sin corregir"
                         domain="[('first_seen', '&lt;=', (context_today() - relativedelta(days=7)).strftime('%Y-%m-%d'))]"/>
