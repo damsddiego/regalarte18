@@ -131,7 +131,7 @@ El DPP se calcula solo sobre facturas:
 
 - `out_invoice`
 - `posted`
-- `payment_state = 'paid'`
+- `payment_state IN ('paid', 'in_payment')`: se incluyen las facturas "En proceso de pago", que ya están saldadas con pagos pero cuyo pago aún no se concilia contra el extracto bancario
 
 Criterio usado:
 

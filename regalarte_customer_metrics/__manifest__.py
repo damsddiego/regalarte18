@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     "name": "Regalarte Customer Metrics",
-    "version": "18.0.1.4.0",
+    "version": "18.0.1.4.1",
     "category": "Accounting",
     "summary": "Indicadores comerciales y financieros en la ficha del cliente",
     "author": "SNG",

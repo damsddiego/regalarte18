@@ -670,7 +670,8 @@ class RegalarteCustomerMetric(models.Model):
                         ON account.id = line.account_id
                     WHERE move.state = 'posted'
                       AND move.move_type = 'out_invoice'
-                      AND move.payment_state = 'paid'
+                      -- 'in_payment': pagada con pagos aún no conciliados contra el extracto bancario
+                      AND move.payment_state IN ('paid', 'in_payment')
                       AND move.company_id = %s
                       AND move.commercial_partner_id IN %s
                       AND account.account_type = 'asset_receivable'
