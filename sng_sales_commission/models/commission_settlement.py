@@ -271,6 +271,7 @@ class CommissionSettlement(models.Model):
                 ("company_id", "=", self.company_id.id),
                 ("max_date", ">=", self.date_from),
                 ("max_date", "<=", self.date_to),
+                ("debit_move_id.account_id.account_type", "=", "asset_receivable"),
                 "|",
                 ("debit_move_id.move_id.move_type", "=", "out_invoice"),
                 ("credit_move_id.move_id.move_type", "=", "out_invoice"),

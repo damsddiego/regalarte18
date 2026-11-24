@@ -504,3 +504,72 @@ class TestSalesCommission(TransactionCase):
 
         with self.assertRaisesRegex(UserError, "No vencido"):
             settlement.action_generate_settlement()
+
+    def test_cobro_por_usuario_sin_grupo_de_comisiones_no_falla(self):
+        invoice = self._create_invoice(100.0, self._make_date(1), self._make_date(10))
+        settlement = self._create_settlement()
+        self.assertFalse(settlement.needs_recompute)
+        self._register_payment(invoice, 40.0, self._make_date(8))
+        self.assertTrue(settlement.needs_recompute)
+
+        facturador = new_test_user(
+            self.env,
+            login="facturador_sin_comisiones",
+            groups="base.group_user,account.group_account_invoice",
+        )
+        self.assertFalse(facturador.has_group("sng_sales_commission.group_sng_sales_commission_user"))
+        partials = invoice.line_ids.matched_credit_ids
+        self.assertTrue(partials)
+        # Antes fallaba con AccessError al leer las liquidaciones.
+        found = partials.with_user(facturador)._get_related_commission_settlements()
+        self.assertEqual(found, settlement)
+
+    def test_conciliacion_que_no_es_cuenta_por_cobrar_no_marca_recalculo(self):
+        cuenta_puente = self.env["account.account"].create(
+            {
+                "name": "Puente de prueba comisiones",
+                "code": "TCOM990001",
+                "account_type": "asset_current",
+                "reconcile": True,
+            }
+        )
+        invoice = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.customer.id,
+                "invoice_date": self._make_date(1),
+                "date": self._make_date(1),
+                "salesperson_id": self.salesperson.id,
+                "invoice_line_ids": [
+                    Command.create(
+                        {
+                            "name": "Línea en cuenta puente",
+                            "quantity": 1.0,
+                            "price_unit": 50.0,
+                            "account_id": cuenta_puente.id,
+                            "tax_ids": [],
+                        }
+                    )
+                ],
+            }
+        )
+        invoice.action_post()
+        contrapartida = self.env["account.move"].create(
+            {
+                "move_type": "entry",
+                "date": self._make_date(1),
+                "line_ids": [
+                    Command.create({"name": "Puente", "account_id": cuenta_puente.id, "debit": 50.0}),
+                    Command.create({"name": "Puente", "account_id": self.income_account.id, "credit": 50.0}),
+                ],
+            }
+        )
+        contrapartida.action_post()
+        settlement = self._create_settlement()
+
+        lineas = (invoice.line_ids + contrapartida.line_ids).filtered(lambda l: l.account_id == cuenta_puente)
+        lineas.reconcile()
+
+        self.assertTrue(lineas.full_reconcile_id)
+        self.assertFalse(settlement.needs_recompute)
+        self.assertFalse(settlement._get_period_partials() & (lineas.matched_debit_ids | lineas.matched_credit_ids))
