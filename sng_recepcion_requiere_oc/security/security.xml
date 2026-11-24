@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="group_recepcion_sin_orden_compra" model="res.groups">
+        <field name="name">Recepciones sin orden de compra</field>
+        <field name="category_id" ref="base.module_category_inventory_inventory"/>
+        <field name="comment">Puede validar entradas desde proveedor que no vienen de una orden de compra.</field>
+    </record>
+</odoo>
