@@ -29,6 +29,14 @@ El vendedor no es un usuario de ventas estándar de Odoo. En este módulo el ven
 
 Cuando una factura se emite para ese cliente, la liquidación toma ese contacto como vendedor.
 
+Excepción: si en `sng_invoice_report` hay una regla de reasignación activa para el usuario
+responsable de la factura (por ejemplo, `ventas1@` → Natalia Blanco Televentas), la factura es de
+ese vendedor tanto para la venta real (meta) como para la comisión de sus cobros. Así una misma
+factura nunca suma a la meta de un vendedor y paga comisión a otro.
+
+Al generar liquidaciones de varios vendedores, las que ya están aprobadas o cerradas se omiten con
+un aviso; las demás se generan igual.
+
 ### 2. Plan de Comisión
 
 El plan define:

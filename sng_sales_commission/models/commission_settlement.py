@@ -178,7 +178,7 @@ class CommissionSettlement(models.Model):
             return partial.credit_move_id, partial.debit_move_id
         return self.env["account.move.line"], self.env["account.move.line"]
 
-    def _prepare_partial_line_vals(self, partial, performance_factor):
+    def _prepare_partial_line_vals(self, partial, performance_factor, rule_map=None):
         self.ensure_one()
         invoice_line, counterpart_line = self._get_invoice_and_counterpart_lines(partial)
         if not invoice_line:
@@ -195,7 +195,9 @@ class CommissionSettlement(models.Model):
         if not counterpart_move.origin_payment_id and not counterpart_move.statement_line_id:
             return False
 
-        salesperson = invoice.salesperson_id or invoice.partner_id.assigned_salesperson_id
+        # Mismo vendedor que la venta real (reglas de sng_invoice_report), para que una
+        # factura no sume a la meta de un vendedor y dé comisión a otro.
+        salesperson = self._get_invoice_report_salesperson(invoice, rule_map)
         if salesperson != self.salesperson_id:
             return False
 
@@ -297,8 +299,13 @@ class CommissionSettlement(models.Model):
             settlement.line_ids.unlink()
 
             line_values = []
-            for partial in settlement._get_period_partials():
-                values = settlement._prepare_partial_line_vals(partial, performance_rule.payout_factor)
+            partials = settlement._get_period_partials()
+            invoices = (partials.debit_move_id.move_id | partials.credit_move_id.move_id).filtered(
+                lambda move: move.move_type == "out_invoice"
+            )
+            rule_map = settlement._get_invoice_report_salesperson_rule_map(invoices)
+            for partial in partials:
+                values = settlement._prepare_partial_line_vals(partial, performance_rule.payout_factor, rule_map)
                 if values:
                     line_values.append(values)
 

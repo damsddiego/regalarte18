@@ -23,7 +23,7 @@ class AccountPartialReconcile(models.Model):
                 invoice_move = partial.credit_move_id.move_id
             if not invoice_move:
                 continue
-            salesperson = invoice_move.salesperson_id or invoice_move.partner_id.assigned_salesperson_id
+            salesperson = Settlement._get_invoice_report_salesperson(invoice_move)
             if not salesperson or not partial.max_date:
                 continue
             settlements |= Settlement.search(

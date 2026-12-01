@@ -353,6 +353,40 @@ class TestSalesCommission(TransactionCase):
         self.assertEqual(original_settlement._get_actual_sales_amount(), 0.0)
         self.assertEqual(report_settlement._get_actual_sales_amount(), 100.0)
 
+    def test_cobro_usa_mismo_vendedor_que_venta_real(self):
+        """Factura de televentas: meta y comisión van al vendedor de la regla, no al del cliente."""
+        televentas = self.env["res.partner"].create({"name": "Televentas comisión", "is_salesperson": True})
+        usuario_televentas = new_test_user(
+            self.env,
+            login="sng-commission-televentas",
+            groups="account.group_account_invoice",
+            company_id=self.company.id,
+        )
+        self.env["invoice.report.salesperson.rule"].create(
+            {"company_id": self.company.id, "user_id": usuario_televentas.id, "salesperson_id": televentas.id}
+        )
+        invoice = self._create_invoice(
+            100.0, self._make_date(1), self._make_date(20), invoice_user=usuario_televentas
+        )
+        self.assertEqual(invoice.salesperson_id, self.salesperson)
+        liquidacion_cliente = self._create_settlement()
+        liquidacion_televentas = self.env["sng.commission.settlement"].create(
+            {"plan_id": self.plan.id, "salesperson_id": televentas.id,
+             "year": self.test_year, "month": self.test_month_str}
+        )
+        self._register_payment(invoice, 100.0, self._make_date(8))
+        # El aviso de recálculo también sigue la regla.
+        self.assertTrue(liquidacion_televentas.needs_recompute)
+        self.assertFalse(liquidacion_cliente.needs_recompute)
+
+        (liquidacion_cliente | liquidacion_televentas).action_generate_settlement()
+
+        self.assertEqual(liquidacion_cliente.line_count, 0)
+        self.assertEqual(liquidacion_cliente.actual_sales_amount, 0.0)
+        self.assertEqual(liquidacion_televentas.line_count, 1)
+        self.assertEqual(liquidacion_televentas.actual_sales_amount, 100.0)
+        self.assertEqual(liquidacion_televentas.line_ids.invoice_id, invoice)
+
     def test_payment_report_groups_lines_by_payment_and_currency(self):
         invoice_a = self._create_invoice(100.0, self._make_date(1), self._make_date(20))
         invoice_b = self._create_invoice(200.0, self._make_date(2), self._make_date(20))
@@ -449,6 +483,47 @@ class TestSalesCommission(TransactionCase):
         settlement.action_approve()
         with self.assertRaises(UserError):
             settlement.action_generate_settlement()
+
+    def _run_wizard(self, salespersons):
+        return self.env["sng.commission.generate.wizard"].create(
+            {
+                "plan_id": self.plan.id,
+                "year": self.test_year,
+                "month": self.test_month_str,
+                "salesperson_ids": [Command.set(salespersons.ids)],
+            }
+        ).action_generate()
+
+    def test_wizard_omite_aprobadas_sin_revertir_las_demas(self):
+        otro_vendedor = self.env["res.partner"].create({"name": "Otro vendedor", "is_salesperson": True})
+        aprobada = self._create_settlement()
+        aprobada.action_approve()
+
+        action = self._run_wizard(self.salesperson | otro_vendedor)
+
+        generada = self.env["sng.commission.settlement"].search(
+            [
+                ("plan_id", "=", self.plan.id),
+                ("salesperson_id", "=", otro_vendedor.id),
+                ("year", "=", self.test_year),
+                ("month", "=", self.test_month_str),
+            ]
+        )
+        self.assertTrue(generada)
+        self.assertEqual(aprobada.state, "approved")
+        self.assertEqual(action["tag"], "display_notification")
+        self.assertIn(aprobada.display_name, action["params"]["message"])
+        self.assertEqual(action["params"]["next"]["domain"], [("id", "in", generada.ids)])
+
+    def test_wizard_sin_bloqueadas_abre_liquidaciones(self):
+        action = self._run_wizard(self.salesperson)
+        self.assertEqual(action["type"], "ir.actions.act_window")
+        self.assertEqual(len(action["domain"][0][2]), 1)
+
+    def test_wizard_todas_bloqueadas_avisa(self):
+        self._create_settlement().action_approve()
+        with self.assertRaisesRegex(UserError, "No se generó ninguna"):
+            self._run_wizard(self.salesperson)
 
     def test_settlement_explains_missing_not_due_bucket(self):
         plan = self.env["sng.commission.plan"].create(

@@ -56,16 +56,32 @@ class CommissionGenerateWizard(models.TransientModel):
             settlement.action_generate_settlement()
             settlements |= settlement
 
-        if blocked:
+        # Las aprobadas o cerradas se omiten sin lanzar error: un UserError aquí revertiría
+        # también las liquidaciones de los demás vendedores que sí se generaron.
+        blocked_names = ", ".join(blocked.mapped("display_name"))
+        if not settlements:
             raise UserError(
-                _("No se pueden recalcular liquidaciones aprobadas o cerradas: %s")
-                % ", ".join(blocked.mapped("display_name"))
+                _("No se generó ninguna liquidación. Están aprobadas o cerradas: %s") % blocked_names
             )
 
-        return {
+        action = {
             "name": _("Liquidaciones"),
             "type": "ir.actions.act_window",
             "res_model": "sng.commission.settlement",
             "view_mode": "list,form",
+            "views": [(False, "list"), (False, "form")],
             "domain": [("id", "in", settlements.ids)],
+        }
+        if not blocked:
+            return action
+        return {
+            "type": "ir.actions.client",
+            "tag": "display_notification",
+            "params": {
+                "title": _("Liquidaciones omitidas"),
+                "message": _("No se recalcularon porque están aprobadas o cerradas: %s") % blocked_names,
+                "type": "warning",
+                "sticky": True,
+                "next": action,
+            },
         }
