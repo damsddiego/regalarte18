@@ -132,24 +132,31 @@ class TestValuationAnomaly(TransactionCase):
         self.assertIn("RET/PRUEBA/0001", line.reference)
 
         # Entra a bodega solo una parte: sigue faltando el resto.
-        self._entrada_desde_cliente(product, 1, "RET/PRUEBA/0001")
+        self._entrada_desde_cliente(product, 1, "RET/PRUEBA/0001", partner)
         self.watchdog._refresh_anomalies(self.company, 0.8)
         line = self._lines(product, "nc_sin_entrada")
         self.assertEqual(line.diferencia, 2)
         self.assertAlmostEqual(line.valor, 800.0, places=2)
 
-        # Entra el resto: la anomalía desaparece.
-        self._entrada_desde_cliente(product, 2, "RET/PRUEBA/0001")
+        # Entra mercadería de OTRO cliente: no cuenta para esta nota de crédito.
+        otro = self.env["res.partner"].create({"name": "Otro cliente prueba vigilante NC"})
+        self._entrada_desde_cliente(product, 5, "RET/PRUEBA/0002", otro)
+        self.watchdog._refresh_anomalies(self.company, 0.8)
+        self.assertEqual(self._lines(product, "nc_sin_entrada").diferencia, 2)
+
+        # Entra el resto con OTRO número de devolución del mismo cliente: la anomalía desaparece.
+        self._entrada_desde_cliente(product, 2, "RET/PRUEBA/0009", partner)
         self.watchdog._refresh_anomalies(self.company, 0.8)
         self.assertFalse(self._lines(product, "nc_sin_entrada"))
 
-    def _entrada_desde_cliente(self, product, qty, origin):
+    def _entrada_desde_cliente(self, product, qty, origin, partner):
         warehouse = self.env["stock.warehouse"].search([("company_id", "=", self.company.id)], limit=1)
         picking = self.env["stock.picking"].create({
             "picking_type_id": warehouse.in_type_id.id,
             "location_id": self.env.ref("stock.stock_location_customers").id,
             "location_dest_id": self.stock_loc.id,
             "origin": origin,
+            "partner_id": partner.id,
             "move_ids": [Command.create({
                 "name": product.display_name,
                 "product_id": product.id,
@@ -165,3 +172,52 @@ class TestValuationAnomaly(TransactionCase):
         picking._action_done()
         self.assertEqual(picking.state, "done")
         return picking
+
+    def _documento_cliente(self, move_type, partner, product, qty):
+        doc = self.env["account.move"].create({
+            "move_type": move_type,
+            "partner_id": partner.id,
+            "invoice_date": fields.Date.context_today(self.watchdog),
+            "invoice_line_ids": [Command.create({
+                "product_id": product.id, "quantity": qty, "price_unit": 1000.0, "tax_ids": [],
+            })],
+        })
+        doc.action_post()
+        return doc
+
+    def test_refactura_a_mano_cubre_la_nota_de_credito(self):
+        product = self._producto_valoracion_automatica()
+        partner = self.env["res.partner"].create({"name": "Cliente prueba refactura"})
+        if "frm_ws_ambiente" in self.company._fields:
+            self.company.frm_ws_ambiente = "disabled"
+        self.env["stock.quant"]._update_available_quantity(product, self.stock_loc, 10)
+
+        self._documento_cliente("out_refund", partner, product, 3)
+        self.watchdog._refresh_anomalies(self.company, 0.8)
+        self.assertEqual(self._lines(product, "nc_sin_entrada").diferencia, 3)
+
+        # Se vuelve a facturar a mano: no hay mercadería que devolver.
+        self._documento_cliente("out_invoice", partner, product, 3)
+        self.watchdog._refresh_anomalies(self.company, 0.8)
+        self.assertFalse(self._lines(product, "nc_sin_entrada"))
+
+        # Si esa factura a mano tiene su propio despacho sin orden, ya no cubre la nota.
+        clientes = self.env.ref("stock.stock_location_customers")
+        warehouse = self.env["stock.warehouse"].search([("company_id", "=", self.company.id)], limit=1)
+        picking = self.env["stock.picking"].create({
+            "picking_type_id": warehouse.out_type_id.id,
+            "location_id": self.stock_loc.id,
+            "location_dest_id": clientes.id,
+            "partner_id": partner.id,
+            "move_ids": [Command.create({
+                "name": product.display_name, "product_id": product.id, "product_uom_qty": 3,
+                "product_uom": product.uom_id.id, "location_id": self.stock_loc.id,
+                "location_dest_id": clientes.id,
+            })],
+        })
+        picking.action_confirm()
+        picking.move_ids.quantity = 3
+        picking.move_ids.picked = True
+        picking._action_done()
+        self.watchdog._refresh_anomalies(self.company, 0.8)
+        self.assertEqual(self._lines(product, "nc_sin_entrada").diferencia, 3)

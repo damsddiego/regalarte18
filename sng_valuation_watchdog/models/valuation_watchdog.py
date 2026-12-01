@@ -14,6 +14,8 @@ PARAM_MAX_ROWS = "sng_valuation_watchdog.max_rows"
 CHECK_ORDER = ["descuadre", "entrada_precio_venta", "margen", "costo_cero", "svl_negativa", "nc_sin_entrada"]
 # Días hacia atrás que se revisan las notas de crédito de devolución
 NC_DIAS = 120
+# Margen para buscar la entrada a bodega: puede ser anterior a la nota de crédito
+NC_MARGEN_DIAS = 45
 
 
 class ValuationWatchdog(models.AbstractModel):
@@ -173,70 +175,121 @@ class ValuationWatchdog(models.AbstractModel):
 
         La nota de crédito debita la cuenta de inventario en tránsito y solo la
         compensa la entrada desde el cliente. Si la entrada nunca se hace, queda
-        costo reversado sin mercadería. La entrada se busca por el documento de
-        origen de la nota de crédito (devoluciones RET/... de sng_return) y por las
-        líneas de la orden de venta ligadas a la nota.
+        costo reversado sin mercadería.
+
+        Se empareja por cliente y producto, no por número de documento: la entrada
+        puede estar registrada con otro número de devolución (por ejemplo, cuando se
+        cancela una devolución RET y se rehace para emitir la nota de crédito). A lo
+        que entró se le resta lo que ya cubrieron otras notas de crédito del mismo
+        cliente y producto (las anteriores a la valoración automática o más viejas
+        que la ventana de revisión).
+
+        Una refactura también cubre la nota de crédito: si después de anular una
+        factura se vuelve a facturar a mano (factura sin ligar a una orden), no hay
+        mercadería que devolver. Solo cuenta la factura a mano que no tiene su propio
+        despacho sin orden, porque esa ya está compensada con ese despacho.
         """
         self.env.cr.execute(
             """
-            WITH nc AS (
-                SELECT COALESCE(NULLIF(m.invoice_origin, ''), m.name) AS origen,
-                       l.product_id,
-                       MIN(m.commercial_partner_id) AS partner_id,
-                       string_agg(DISTINCT m.name, ', ') AS ncs,
-                       SUM(l.quantity) AS q_nc,
-                       array_agg(l.id) AS line_ids,
-                       array_agg(DISTINCT m.id) AS move_ids
+            WITH ncl AS (
+                SELECT m.id AS move_id, m.name, m.invoice_origin, m.date AS fecha,
+                       m.commercial_partner_id AS partner_id, l.product_id, l.quantity,
+                       (m.date >= CURRENT_DATE - %(dias)s
+                        AND EXISTS (SELECT 1 FROM account_move_line c
+                                     WHERE c.move_id = m.id AND c.display_type = 'cogs')) AS revisar
                   FROM account_move m
                   JOIN account_move_line l ON l.move_id = m.id AND l.display_type = 'product'
                   JOIN product_product pp ON pp.id = l.product_id
                   JOIN product_template pt ON pt.id = pp.product_tmpl_id
                  WHERE m.company_id = %(company)s AND m.move_type = 'out_refund' AND m.state = 'posted'
                    AND pt.is_storable AND l.quantity > 0
-                   AND m.date >= CURRENT_DATE - %(dias)s
-                   AND EXISTS (SELECT 1 FROM account_move_line c
-                                WHERE c.move_id = m.id AND c.display_type = 'cogs')
-                 GROUP BY 1, 2),
-            ret_origen AS (
-                SELECT sp.origin, sm.product_id, SUM(sm.quantity) AS q
+                   AND m.date >= CURRENT_DATE - %(dias_ent)s),
+            nc AS (
+                SELECT partner_id, product_id,
+                       SUM(quantity) FILTER (WHERE revisar) AS q_nc,
+                       COALESCE(SUM(quantity) FILTER (WHERE NOT revisar), 0) AS q_otras,
+                       string_agg(DISTINCT name, ', ') FILTER (WHERE revisar) AS ncs,
+                       string_agg(DISTINCT NULLIF(invoice_origin, ''), ', ') FILTER (WHERE revisar) AS origenes,
+                       array_agg(DISTINCT move_id) FILTER (WHERE revisar) AS move_ids,
+                       MIN(fecha) FILTER (WHERE revisar) AS desde
+                  FROM ncl
+                 GROUP BY 1, 2
+                HAVING SUM(quantity) FILTER (WHERE revisar) > 0),
+            ent AS (
+                SELECT COALESCE(rp.commercial_partner_id, rpo.commercial_partner_id) AS partner_id,
+                       sm.product_id, SUM(sm.quantity) AS q
                   FROM stock_move sm
-                  JOIN stock_picking sp ON sp.id = sm.picking_id
                   JOIN stock_location ls ON ls.id = sm.location_id
+                  JOIN stock_location ld ON ld.id = sm.location_dest_id
+                  LEFT JOIN stock_picking sp ON sp.id = sm.picking_id
+                  LEFT JOIN res_partner rp ON rp.id = sp.partner_id
+                  LEFT JOIN sale_order_line sol ON sol.id = sm.sale_line_id
+                  LEFT JOIN sale_order so ON so.id = sol.order_id
+                  LEFT JOIN res_partner rpo ON rpo.id = so.partner_id
                  WHERE sm.company_id = %(company)s AND sm.state = 'done'
-                   AND ls.usage = 'customer' AND sp.origin IS NOT NULL
+                   AND ls.usage = 'customer' AND ld.usage = 'internal'
+                   AND sm.date >= CURRENT_DATE - %(dias_ent)s
                  GROUP BY 1, 2),
+            -- refacturas: facturas a mano (sin ligar a una orden) de esos clientes
+            fman AS (
+                SELECT fm.commercial_partner_id AS partner_id, fl.product_id, fm.date AS fecha,
+                       SUM(fl.quantity) AS q
+                  FROM account_move fm
+                  JOIN account_move_line fl ON fl.move_id = fm.id AND fl.display_type = 'product'
+                 WHERE fm.company_id = %(company)s AND fm.move_type = 'out_invoice' AND fm.state = 'posted'
+                   AND fm.date >= CURRENT_DATE - %(dias_ent)s
+                   AND fm.commercial_partner_id IN (SELECT partner_id FROM nc)
+                   AND fl.product_id IS NOT NULL AND fl.quantity > 0
+                   AND NOT EXISTS (SELECT 1 FROM sale_order_line_invoice_rel r
+                                    WHERE r.invoice_line_id = fl.id)
+                 GROUP BY 1, 2, 3),
+            -- despachos a clientes sin orden: ya compensan una factura a mano
+            salm AS (
+                SELECT rp.commercial_partner_id AS partner_id, sm.product_id, sm.date::date AS fecha,
+                       SUM(sm.quantity) AS q
+                  FROM stock_move sm
+                  JOIN stock_location ls ON ls.id = sm.location_id
+                  JOIN stock_location ld ON ld.id = sm.location_dest_id
+                  JOIN stock_picking sp ON sp.id = sm.picking_id
+                  JOIN res_partner rp ON rp.id = sp.partner_id
+                 WHERE sm.company_id = %(company)s AND sm.state = 'done'
+                   AND ls.usage = 'internal' AND ld.usage = 'customer'
+                   AND sm.sale_line_id IS NULL
+                   AND sm.date >= CURRENT_DATE - %(dias_ent)s
+                   AND rp.commercial_partner_id IN (SELECT partner_id FROM nc)
+                 GROUP BY 1, 2, 3),
             cruce AS (
-                SELECT nc.*, COALESCE(ro.q, 0) AS q_origen,
-                       COALESCE((SELECT SUM(sm.quantity)
-                                   FROM stock_move sm
-                                   JOIN stock_location ls ON ls.id = sm.location_id
-                                  WHERE sm.state = 'done' AND ls.usage = 'customer'
-                                    AND sm.product_id = nc.product_id
-                                    AND sm.sale_line_id IN (
-                                        SELECT r.order_line_id FROM sale_order_line_invoice_rel r
-                                         WHERE r.invoice_line_id = ANY(nc.line_ids))), 0) AS q_orden,
+                SELECT nc.*,
+                       LEAST(nc.q_nc,
+                             GREATEST(COALESCE(ent.q, 0) - nc.q_otras, 0)
+                             + GREATEST(
+                                 COALESCE((SELECT SUM(f.q) FROM fman f
+                                            WHERE f.partner_id = nc.partner_id
+                                              AND f.product_id = nc.product_id AND f.fecha >= nc.desde), 0)
+                                 - COALESCE((SELECT SUM(d.q) FROM salm d
+                                              WHERE d.partner_id = nc.partner_id
+                                                AND d.product_id = nc.product_id AND d.fecha >= nc.desde), 0),
+                                 0)) AS q_ent,
                        COALESCE((SELECT SUM(c.debit) FROM account_move_line c
                                   WHERE c.move_id = ANY(nc.move_ids) AND c.display_type = 'cogs'
                                     AND c.product_id = nc.product_id), 0) AS costo
                   FROM nc
-                  LEFT JOIN ret_origen ro ON ro.origin = nc.origen AND ro.product_id = nc.product_id)
+                  LEFT JOIN ent ON ent.partner_id = nc.partner_id AND ent.product_id = nc.product_id)
             SELECT c.product_id, pp.default_code, pt.name->>'es_CR', pt.name->>'en_US',
-                   c.origen, c.ncs, rp.name, c.q_nc, GREATEST(c.q_origen, c.q_orden),
-                   c.q_nc - GREATEST(c.q_origen, c.q_orden),
-                   c.costo * (c.q_nc - GREATEST(c.q_origen, c.q_orden)) / c.q_nc
+                   c.origenes, c.ncs, rp.name, c.q_nc, c.q_ent, c.q_nc - c.q_ent,
+                   c.costo * (c.q_nc - c.q_ent) / c.q_nc
               FROM cruce c
               JOIN product_product pp ON pp.id = c.product_id
               JOIN product_template pt ON pt.id = pp.product_tmpl_id
               LEFT JOIN res_partner rp ON rp.id = c.partner_id
-             WHERE c.q_nc - GREATEST(c.q_origen, c.q_orden) > 0.01
-             ORDER BY c.origen, pp.default_code
+             WHERE c.q_nc - c.q_ent > 0.01
+             ORDER BY rp.name, pp.default_code
             """,
-            {"company": company.id, "dias": NC_DIAS},
+            {"company": company.id, "dias": NC_DIAS, "dias_ent": NC_DIAS + NC_MARGEN_DIAS},
         )
         rows = []
-        for pid, code, name_cr, name_en, origen, ncs, partner, q_nc, q_ent, falta, costo in self.env.cr.fetchall():
-            partes = [origen] if origen != ncs else []
-            partes += [_("NC %s", ncs), partner or ""]
+        for pid, code, name_cr, name_en, origenes, ncs, partner, q_nc, q_ent, falta, costo in self.env.cr.fetchall():
+            partes = [origenes or "", _("NC %s", ncs), partner or ""]
             rows.append({
                 "product_id": pid, "code": code or "", "name": name_cr or name_en or "",
                 "reference": " · ".join(p for p in partes if p)[:250],
@@ -296,7 +349,7 @@ class ValuationWatchdog(models.AbstractModel):
             "nc_sin_entrada": (
                 _("Notas de crédito de devolución sin entrada de la mercadería a bodega"),
                 [_("Devolución / nota de crédito"), _("Código"), _("Producto"), _("Cant. en NC"),
-                 _("Entró a bodega"), _("Falta"), _("Costo reversado")],
+                 _("Entró o se refacturó"), _("Falta"), _("Costo reversado")],
                 lambda r: (r["reference"], r["code"], r["name"], qty(r["qty_valorada"]),
                            qty(r["qty_fisica"]), qty(r["diferencia"]), money(r["valor"])),
             ),
