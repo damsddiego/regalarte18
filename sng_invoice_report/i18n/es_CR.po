@@ -503,6 +503,8 @@ msgid "Tax"
 msgstr "Impuesto"
 
 #. module: sng_invoice_report
+#. odoo-python
+#: code:addons/sng_invoice_report/wizard/invoice_report_wizard.py:0
 #: model_terms:ir.ui.view,arch_db:sng_invoice_report.view_invoice_tree_effective_salesperson
 msgid "Tax (CRC)"
 msgstr "Impuesto (CRC)"

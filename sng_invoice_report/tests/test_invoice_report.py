@@ -1,3 +1,8 @@
+import base64
+from io import BytesIO
+
+from openpyxl import load_workbook
+
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tests.common import TransactionCase, new_test_user
 
@@ -176,6 +181,28 @@ class TestInvoiceReportSalespersonRules(TransactionCase):
         self.assertEqual(
             wizard._get_effective_salesperson(refund), self.salesperson_original
         )
+
+    def test_excel_crc_totals_under_crc_columns(self):
+        """Subtotales y gran total en colones bajo las columnas (CRC)."""
+        self.invoice.state = 'posted'
+        wizard = self._create_wizard(
+            salesperson_ids=[(6, 0, self.salesperson_report.ids)]
+        )
+        wizard.action_print_excel()
+        sheet = load_workbook(BytesIO(base64.b64decode(wizard.excel_file))).active
+        rows = list(sheet.iter_rows(values_only=True))
+
+        header = next(r for r in rows if r[-1] and '(CRC)' in str(r[-1]))
+        self.assertEqual(len(header), 12)
+        self.assertTrue(all('(CRC)' in str(cell) for cell in header[-3:]))
+        self.assertNotIn('(CRC)', str(header[-4]))
+
+        total_rows = [r for r in rows if r[0] and '(CRC)' in str(r[0])]
+        self.assertEqual(len(total_rows), 2)  # subtotal del vendedor + gran total
+        for total_row in total_rows:
+            # Columnas en moneda del documento: vacías (bajo la etiqueta).
+            self.assertTrue(all(cell is None for cell in total_row[1:-3]))
+            self.assertTrue(all(isinstance(cell, (int, float)) for cell in total_row[-3:]))
 
     def test_rule_is_scoped_by_company(self):
         other_company = self.env['res.company'].create({'name': 'Other Rule Company'})

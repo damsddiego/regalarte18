@@ -604,7 +604,9 @@ class InvoiceReportWizard(models.TransientModel):
 
         # Determine if we show company column
         show_company = data['companies_count'] > 1
-        num_cols = 12 if show_company else 11
+        # Columnas en moneda del documento + 3 columnas en colones
+        # (subtotal, impuesto y total) para los subtotales por vendedor.
+        num_cols = 13 if show_company else 12
         last_col = num_cols - 1
 
         # Set column widths
@@ -620,7 +622,8 @@ class InvoiceReportWizard(models.TransientModel):
             worksheet.set_column('I:I', 12)  # Tax
             worksheet.set_column('J:J', 15)  # Total
             worksheet.set_column('K:K', 15)  # Subtotal (CRC)
-            worksheet.set_column('L:L', 15)  # Total (CRC)
+            worksheet.set_column('L:L', 15)  # Tax (CRC)
+            worksheet.set_column('M:M', 15)  # Total (CRC)
         else:
             worksheet.set_column('E:E', 18)  # Type
             worksheet.set_column('F:F', 8)   # Currency
@@ -628,7 +631,8 @@ class InvoiceReportWizard(models.TransientModel):
             worksheet.set_column('H:H', 12)  # Tax
             worksheet.set_column('I:I', 15)  # Total
             worksheet.set_column('J:J', 15)  # Subtotal (CRC)
-            worksheet.set_column('K:K', 15)  # Total (CRC)
+            worksheet.set_column('K:K', 15)  # Tax (CRC)
+            worksheet.set_column('L:L', 15)  # Total (CRC)
 
         row = 0
 
@@ -665,6 +669,7 @@ class InvoiceReportWizard(models.TransientModel):
                 _('Tax'),
                 _('Total'),
                 _('Subtotal (CRC)'),
+                _('Tax (CRC)'),
                 _('Total (CRC)'),
             ]
         else:
@@ -679,6 +684,7 @@ class InvoiceReportWizard(models.TransientModel):
                 _('Tax'),
                 _('Total'),
                 _('Subtotal (CRC)'),
+                _('Tax (CRC)'),
                 _('Total (CRC)'),
             ]
         for col, header in enumerate(headers):
@@ -741,34 +747,34 @@ class InvoiceReportWizard(models.TransientModel):
                 col += 1
                 worksheet.write(row, col, inv['amount_subtotal_crc'], nf)
                 col += 1
+                worksheet.write(row, col, inv['amount_tax_crc'], nf)
+                col += 1
                 worksheet.write(row, col, inv['amount_total_crc'], nf)
                 row += 1
 
-            # Subtotal row in CRC
-            # Columns: ... Total | Subtotal(CRC) | Total(CRC)
-            # Last 4 columns are: untaxed | tax | subtotal | total (all CRC)
+            # Subtotal en colones: cada monto bajo su columna (CRC); las
+            # columnas en moneda del documento quedan bajo la etiqueta porque
+            # mezclan monedas y no se pueden sumar.
             totals_crc = sp_data.get('totals_crc', {})
             worksheet.merge_range(
-                row, 0, row, num_cols - 5,
+                row, 0, row, num_cols - 4,
                 _('Subtotal - %(name)s (CRC)', name=sp_data['salesperson_name']),
                 subtotal_label_format,
             )
-            worksheet.write(row, num_cols - 4, totals_crc.get('untaxed', 0.0), subtotal_format)
-            worksheet.write(row, num_cols - 3, totals_crc.get('tax', 0.0), subtotal_format)
-            worksheet.write(row, num_cols - 2, totals_crc.get('subtotal', 0.0), subtotal_format)
+            worksheet.write(row, num_cols - 3, totals_crc.get('subtotal', 0.0), subtotal_format)
+            worksheet.write(row, num_cols - 2, totals_crc.get('tax', 0.0), subtotal_format)
             worksheet.write(row, num_cols - 1, totals_crc.get('total', 0.0), subtotal_format)
             row += 2
 
         # Grand total in CRC
         grand_totals_crc = data.get('grand_totals_crc', {})
         worksheet.merge_range(
-            row, 0, row, num_cols - 5,
+            row, 0, row, num_cols - 4,
             _('GRAND TOTAL (CRC)'),
             grand_total_label_format,
         )
-        worksheet.write(row, num_cols - 4, grand_totals_crc.get('untaxed', 0.0), grand_total_format)
-        worksheet.write(row, num_cols - 3, grand_totals_crc.get('tax', 0.0), grand_total_format)
-        worksheet.write(row, num_cols - 2, grand_totals_crc.get('subtotal', 0.0), grand_total_format)
+        worksheet.write(row, num_cols - 3, grand_totals_crc.get('subtotal', 0.0), grand_total_format)
+        worksheet.write(row, num_cols - 2, grand_totals_crc.get('tax', 0.0), grand_total_format)
         worksheet.write(row, num_cols - 1, grand_totals_crc.get('total', 0.0), grand_total_format)
         row += 1
 
