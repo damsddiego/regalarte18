@@ -13,10 +13,17 @@ MONTH_NAMES = [
 
 # Columnas de cada bloque mensual, en el orden del Excel.
 VALUE_KEYS = ("subtotal", "discount", "credit_note", "vnai", "tax", "total")
+# Columnas extra por moneda extranjera, en la moneda del documento.
+FOREIGN_KEYS = ("vnai", "total")
 
 
 def _empty_values():
     return dict.fromkeys(VALUE_KEYS, 0.0)
+
+
+def _empty_foreign():
+    """{moneda: {vnai, total}} en la moneda original del documento."""
+    return defaultdict(lambda: dict.fromkeys(FOREIGN_KEYS, 0.0))
 
 
 class SngFacturacionClienteMensualWizard(models.TransientModel):
@@ -202,10 +209,19 @@ class SngFacturacionClienteMensualWizard(models.TransientModel):
         comercial con ``code``, ``name``, ``legal_name``, ``months`` {key: valores} y
         ``period``) ordenadas por total del período descendente, y
         ``totals`` con los totales por mes y del período.
+
+        Los montos de ``months``/``period`` van en moneda de la compañía.
+        ``currencies`` lista las monedas extranjeras del período y
+        ``foreign_months``/``foreign_period`` (en filas y totales) traen,
+        por moneda, VNAI y Total en la moneda original (FE - NC).
         """
         self.ensure_one()
         months = self._get_months()
         moves = self._get_moves()
+        company_currency = self.company_id.currency_id
+        currencies = sorted(
+            {m.currency_id.name for m in moves if m.currency_id != company_currency}
+        )
         invoices = moves.filtered(lambda m: m.move_type == "out_invoice")
         discounts = self._get_discounts_by_move(invoices)
 
@@ -221,6 +237,7 @@ class SngFacturacionClienteMensualWizard(models.TransientModel):
                     # Razón social (nombre tributario) del cliente comercial.
                     "legal_name": partner.name or "",
                     "months": defaultdict(_empty_values),
+                    "foreign_months": defaultdict(_empty_foreign),
                 }
             date = move.invoice_date
             values = entry["months"][(date.year, date.month)]
@@ -233,8 +250,20 @@ class SngFacturacionClienteMensualWizard(models.TransientModel):
                 # NC sin impuesto; su IVA (negativo) rebaja el impuesto del mes.
                 values["credit_note"] += abs(move.amount_untaxed_signed)
                 values["tax"] += move.amount_tax_signed
+            if move.currency_id != company_currency:
+                sign = 1 if move.move_type == "out_invoice" else -1
+                foreign = entry["foreign_months"][(date.year, date.month)][
+                    move.currency_id.name
+                ]
+                foreign["vnai"] += sign * abs(move.amount_untaxed)
+                foreign["total"] += sign * abs(move.amount_total)
 
-        totals = {"months": defaultdict(_empty_values), "period": _empty_values()}
+        totals = {
+            "months": defaultdict(_empty_values),
+            "period": _empty_values(),
+            "foreign_months": defaultdict(_empty_foreign),
+            "foreign_period": _empty_foreign(),
+        }
         rows = []
         for entry in by_partner.values():
             period = _empty_values()
@@ -250,10 +279,24 @@ class SngFacturacionClienteMensualWizard(models.TransientModel):
             for value_key in VALUE_KEYS:
                 totals["period"][value_key] += period[value_key]
             entry["period"] = period
+
+            foreign_period = _empty_foreign()
+            for key, by_currency in entry["foreign_months"].items():
+                for currency, values in by_currency.items():
+                    for value_key in FOREIGN_KEYS:
+                        foreign_period[currency][value_key] += values[value_key]
+                        totals["foreign_months"][key][currency][value_key] += values[value_key]
+                        totals["foreign_period"][currency][value_key] += values[value_key]
+            entry["foreign_period"] = foreign_period
             rows.append(entry)
 
         rows.sort(key=lambda r: (-r["period"]["total"], r["code"], r["name"]))
-        return {"months": months, "rows": rows, "totals": totals}
+        return {
+            "months": months,
+            "rows": rows,
+            "totals": totals,
+            "currencies": currencies,
+        }
 
     def _get_filters_description(self):
         self.ensure_one()

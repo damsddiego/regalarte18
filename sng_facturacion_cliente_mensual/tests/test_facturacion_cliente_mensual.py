@@ -125,14 +125,15 @@ class TestFacturacionClienteMensual(TransactionCase):
 
     @classmethod
     def _create_move(cls, move_type, partner, date, quantity, price_unit,
-                     discount=0.0, taxes=None, seller=None, post=True):
+                     discount=0.0, taxes=None, seller=None, post=True,
+                     currency=None):
         move = cls.env["account.move"].create(
             {
                 "move_type": move_type,
                 "partner_id": partner.id,
                 "invoice_date": date,
                 "date": date,
-                "currency_id": cls.env.company.currency_id.id,
+                "currency_id": (currency or cls.env.company.currency_id).id,
                 "salesperson_id": seller.id if seller else False,
                 "invoice_line_ids": [
                     Command.create(
@@ -231,6 +232,88 @@ class TestFacturacionClienteMensual(TransactionCase):
                 data["totals"]["months"][(2027, 2)][key],
                 sum(r["months"].get((2027, 2), {}).get(key, 0.0) for r in data["rows"]),
             )
+
+    def _usd_setup(self):
+        """Cliente con factura y NC en USD a ₡500 en marzo 2027."""
+        usd = self.env.ref("base.USD")
+        if usd == self.env.company.currency_id:
+            raise SkipTest("La compañía ya está en USD.")
+        usd.active = True
+        self.env["res.currency.rate"].create(
+            {
+                "name": "2027-03-01",
+                "currency_id": usd.id,
+                "company_id": self.env.company.id,
+                "inverse_company_rate": 500.0,
+            }
+        )
+        customer = self.env["res.partner"].create(
+            {
+                "name": "CLIENTE DÓLARES S.A.",
+                "is_company": True,
+                "customer_rank": 1,
+                "unique_id": "99003",
+                "property_account_receivable_id": self.receivable_account.id,
+            }
+        )
+        invoice = self._create_move(
+            "out_invoice", customer, "2027-03-10", 2, 100.0,
+            discount=10.0, taxes=self.sale_tax, seller=self.seller_a, currency=usd,
+        )
+        refund = self._create_move(
+            "out_refund", customer, "2027-03-20", 1, 50.0,
+            taxes=self.sale_tax, seller=self.seller_a, currency=usd,
+        )
+        wizard = self._wizard(
+            date_from="2027-03-01",
+            date_to="2027-03-31",
+            partner_ids=[Command.set(customer.ids)],
+        )
+        return customer, invoice, refund, wizard
+
+    def test_foreign_currency_columns(self):
+        customer, invoice, refund, wizard = self._usd_setup()
+        data = wizard._get_report_data()
+        self.assertEqual(data["currencies"], ["USD"])
+        row = self._row(data, customer)
+
+        usd = row["foreign_months"][(2027, 3)]["USD"]
+        # Bruto 200, 10 % de descuento = 180; NC 50.
+        self.assertAlmostEqual(usd["vnai"], 130.0)
+        self.assertAlmostEqual(usd["total"], invoice.amount_total - refund.amount_total)
+        self.assertEqual(row["foreign_period"]["USD"], usd)
+        self.assertEqual(data["totals"]["foreign_period"]["USD"], usd)
+
+        # En colones a ₡500: los montos de colones no cambian de criterio.
+        mar = row["months"][(2027, 3)]
+        self.assertAlmostEqual(mar["subtotal"], 100000.0)
+        self.assertAlmostEqual(mar["discount"], 10000.0)
+        self.assertAlmostEqual(mar["credit_note"], 25000.0)
+        self.assertAlmostEqual(mar["vnai"], 65000.0)
+        self.assertAlmostEqual(
+            mar["total"], invoice.amount_total_signed + refund.amount_total_signed
+        )
+
+    def test_xlsx_foreign_currency_columns(self):
+        _customer, _invoice, _refund, wizard = self._usd_setup()
+        content, _type = self.env["ir.actions.report"]._render(
+            "sng_facturacion_cliente_mensual.facturacion_xlsx", wizard.ids, {}
+        )
+        sheet = load_workbook(BytesIO(content)).active
+        # Bloque de marzo (D:K) y TOTAL PERÍODO (L:S): 6 en colones + 2 en USD.
+        self.assertEqual(sheet["D4"].value, "MARZO 2027")
+        self.assertEqual(sheet["L4"].value, "TOTAL PERÍODO")
+        self.assertEqual(
+            [sheet.cell(5, c).value for c in range(4, 12)],
+            ["Subtotal", "Descuento", "Notas de crédito", "VNAI", "Impuesto",
+             "Total", "VNAI USD", "Total USD"],
+        )
+        self.assertEqual(sheet["A6"].value, "99003")
+        self.assertAlmostEqual(sheet["G6"].value, 65000.0)
+        self.assertAlmostEqual(sheet["J6"].value, 130.0)
+        self.assertAlmostEqual(sheet["R6"].value, 130.0)
+        self.assertEqual(sheet["A7"].value, "TOTAL GENERAL :")
+        self.assertAlmostEqual(sheet["J7"].value, 130.0)
 
     def test_validations(self):
         with self.assertRaises(ValidationError):

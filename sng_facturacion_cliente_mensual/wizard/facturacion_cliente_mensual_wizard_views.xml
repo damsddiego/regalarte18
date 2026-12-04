@@ -32,7 +32,10 @@
                         crédito del mes. VNAI = Subtotal − Descuento − Notas de
                         crédito. Impuesto = impuesto de facturas menos el de
                         notas de crédito. Total = VNAI + Impuesto. Montos en
-                        colones.
+                        colones (las facturas en otra moneda se convierten con
+                        el tipo de cambio de cada factura). Si hay documentos en
+                        dólares u otra moneda, se agregan las columnas VNAI y
+                        Total en esa moneda.
                     </div>
                 </sheet>
                 <footer>

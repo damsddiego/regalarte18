@@ -2,7 +2,7 @@
 
 {
     "name": "SNG Facturación por Cliente Mensual",
-    "version": "18.0.1.2.0",
+    "version": "18.0.1.3.0",
     "category": "Accounting/Reporting",
     "summary": (
         "Excel de facturación por cliente y mes: subtotal, descuento, "
