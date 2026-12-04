@@ -35,7 +35,7 @@ class TestInvoiceReportSalespersonRules(TransactionCase):
         cls.invoice = cls.env['account.move'].create({
             'move_type': 'out_invoice',
             'partner_id': cls.customer.id,
-            'invoice_date': '2026-05-10',
+            'invoice_date': '2027-05-10',
             'invoice_user_id': cls.invoice_user.id,
             'salesperson_id': cls.salesperson_original.id,
         })
@@ -46,8 +46,8 @@ class TestInvoiceReportSalespersonRules(TransactionCase):
         })
 
     def _create_wizard(self, **values):
-        values.setdefault('date_from', '2026-05-01')
-        values.setdefault('date_to', '2026-05-31')
+        values.setdefault('date_from', '2027-05-01')
+        values.setdefault('date_to', '2027-05-31')
         values.setdefault('company_ids', [(6, 0, self.env.company.ids)])
         return self.env['invoice.report.wizard'].create(values)
 
@@ -116,6 +116,67 @@ class TestInvoiceReportSalespersonRules(TransactionCase):
             self.invoice.name,
         )
 
+    def _create_refund_by_non_salesperson(self, origin=None, customer=None):
+        """NC a nombre de un usuario que no está marcado como vendedor."""
+        non_salesperson = self.env['res.partner'].create({'name': 'Usuario que hace NC'})
+        return self.env['account.move'].create({
+            'move_type': 'out_refund',
+            'partner_id': (customer or self.customer).id,
+            'invoice_date': '2027-05-20',
+            'salesperson_id': non_salesperson.id,
+            'reversed_entry_id': origin.id if origin else False,
+        })
+
+    def test_refund_by_non_salesperson_uses_origin_invoice_salesperson(self):
+        refund = self._create_refund_by_non_salesperson(origin=self.invoice)
+        # Sin regla para el usuario de la NC: hereda el resultado de la
+        # factura original (aquí, el de la regla de su usuario).
+        self.assertEqual(
+            self._create_wizard()._get_effective_salesperson(refund),
+            self.salesperson_report,
+        )
+
+        self.rule.active = False
+        self.assertEqual(
+            self._create_wizard()._get_effective_salesperson(refund),
+            self.salesperson_original,
+        )
+
+    def test_refund_by_non_salesperson_is_reported_with_its_invoice(self):
+        refund = self._create_refund_by_non_salesperson(origin=self.invoice)
+        (self.invoice | refund).write({'state': 'posted'})
+        wizard = self._create_wizard(
+            invoice_type='all',
+            salesperson_ids=[(6, 0, self.salesperson_report.ids)],
+        )
+
+        data = wizard._get_report_data()
+
+        self.assertEqual(data['invoice_count'], 2)
+        self.assertEqual(len(data['data_by_salesperson']), 1)
+        self.assertEqual(
+            [line['number'] for line in data['data_by_salesperson'][0]['invoices']],
+            [self.invoice.name, '↳ %s' % refund.name],
+        )
+
+    def test_documents_without_valid_salesperson_are_not_dropped(self):
+        customer = self.env['res.partner'].create({'name': 'Cliente sin vendedor'})
+        refund = self._create_refund_by_non_salesperson(customer=customer)
+        wizard = self._create_wizard()
+
+        self.assertEqual(wizard._filter_report_moves(refund), refund)
+        self.assertEqual(wizard._get_effective_salesperson(refund), refund.salesperson_id)
+
+        # Sin factura original cae al vendedor asignado al cliente. Cambiar
+        # el cliente recalcula salesperson_id: se vuelve a poner el usuario.
+        non_salesperson = refund.salesperson_id
+        refund.partner_id = self.customer
+        refund.salesperson_id = non_salesperson
+        self.assertEqual(refund.assigned_salesperson_id, self.salesperson_original)
+        self.assertEqual(
+            wizard._get_effective_salesperson(refund), self.salesperson_original
+        )
+
     def test_rule_is_scoped_by_company(self):
         other_company = self.env['res.company'].create({'name': 'Other Rule Company'})
         other_company_move = self.env['account.move'].new({
@@ -149,8 +210,8 @@ class TestInvoiceReportSalespersonRules(TransactionCase):
         self.invoice.state = 'posted'
 
         wizard = readonly_env['invoice.report.wizard'].create({
-            'date_from': '2026-05-01',
-            'date_to': '2026-05-31',
+            'date_from': '2027-05-01',
+            'date_to': '2027-05-31',
             'company_ids': [(6, 0, self.env.company.ids)],
         })
         action = wizard.action_view_on_screen()

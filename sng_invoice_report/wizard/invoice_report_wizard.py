@@ -125,6 +125,9 @@ class InvoiceReportWizard(models.TransientModel):
     def _get_salesperson_rule_map(self, moves):
         """Return configured report salespersons keyed by company and user."""
         self.ensure_one()
+        # Incluir las facturas originales de las NC: su vendedor puede
+        # heredarse (ver _get_effective_salesperson).
+        moves = moves | moves.reversed_entry_id
         user_ids = moves.mapped('invoice_user_id').ids
         company_ids = moves.mapped('company_id').ids
         if not user_ids or not company_ids:
@@ -140,7 +143,17 @@ class InvoiceReportWizard(models.TransientModel):
         }
 
     def _get_effective_salesperson(self, move, rule_map=None):
-        """Return the configured report salesperson or the current fallback."""
+        """Vendedor con el que el documento aparece en el reporte.
+
+        Prioridad:
+        1. Regla configurada para el usuario de la factura.
+        2. Vendedor del documento (o el asignado al cliente) si está
+           marcado como vendedor.
+        3. Si no lo está y es una NC, el vendedor de la factura original
+           (las NC suelen quedar a nombre del usuario que las crea).
+        4. El vendedor asignado al cliente, si está marcado como vendedor.
+        5. Lo que traiga el documento, aunque no sea vendedor.
+        """
         if rule_map is None:
             rule_map = self._get_salesperson_rule_map(move)
         configured_salesperson = rule_map.get(
@@ -148,22 +161,34 @@ class InvoiceReportWizard(models.TransientModel):
         )
         if configured_salesperson:
             return configured_salesperson
-        return move.salesperson_id or move.assigned_salesperson_id
+        salesperson = move.salesperson_id or move.assigned_salesperson_id
+        if not salesperson or salesperson.is_salesperson:
+            return salesperson
+        origin = move.reversed_entry_id
+        if move.move_type == 'out_refund' and origin:
+            origin_salesperson = self._get_effective_salesperson(origin, rule_map)
+            if origin_salesperson.is_salesperson:
+                return origin_salesperson
+        if move.assigned_salesperson_id.is_salesperson:
+            return move.assigned_salesperson_id
+        return salesperson
 
     def _filter_report_moves(self, moves, rule_map=None):
-        """Apply post-search filters shared by screen and exports."""
+        """Apply post-search filters shared by screen and exports.
+
+        Sin filtro de vendedores se incluyen todos los documentos, aunque
+        su vendedor no esté marcado como vendedor: el total debe cuadrar
+        con la facturación neta (FE - NC) del período.
+        """
         self.ensure_one()
+        if not self.salesperson_ids:
+            return moves
         if rule_map is None:
             rule_map = self._get_salesperson_rule_map(moves)
-        if self.salesperson_ids:
-            salesperson_ids = set(self.salesperson_ids.ids)
-            return moves.filtered(
-                lambda move: self._get_effective_salesperson(move, rule_map).id
-                in salesperson_ids
-            )
+        salesperson_ids = set(self.salesperson_ids.ids)
         return moves.filtered(
-            lambda move: not self._get_effective_salesperson(move, rule_map)
-            or self._get_effective_salesperson(move, rule_map).is_salesperson
+            lambda move: self._get_effective_salesperson(move, rule_map).id
+            in salesperson_ids
         )
 
     def _sort_report_moves(self, moves, rule_map=None):
