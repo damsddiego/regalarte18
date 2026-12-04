@@ -5,6 +5,8 @@ from odoo import _, models
 from ..wizard.facturacion_cliente_mensual_wizard import VALUE_KEYS
 
 MONEY_FORMAT = '#,##0.00;[Red]-#,##0.00;"-"'
+# Columnas fijas: código, nombre comercial y nombre tributario.
+FIRST_VALUE_COLUMN = 3
 
 
 class SngFacturacionClienteMensualXlsx(models.AbstractModel):
@@ -92,7 +94,7 @@ class SngFacturacionClienteMensualXlsx(models.AbstractModel):
             (_("TOTAL PERÍODO"), None, formats["period"],
              formats["header_period"], formats["money_period"])
         )
-        last_column = 1 + width * len(blocks)
+        last_column = FIRST_VALUE_COLUMN - 1 + width * len(blocks)
 
         # Encabezado
         sheet.merge_range(
@@ -110,11 +112,12 @@ class SngFacturacionClienteMensualXlsx(models.AbstractModel):
         month_row, header_row = 3, 4
         sheet.write(header_row, 0, _("Código cliente"), formats["header"])
         sheet.write(header_row, 1, _("Nombre comercial"), formats["header"])
+        sheet.write(header_row, 2, _("Nombre tributario"), formats["header"])
         sheet.set_column(0, 0, 14)
-        sheet.set_column(1, 1, 45)
-        sheet.set_column(2, last_column, 15)
+        sheet.set_column(1, 2, 45)
+        sheet.set_column(FIRST_VALUE_COLUMN, last_column, 15)
         for index, (label, _key, month_fmt, header_fmt, _money) in enumerate(blocks):
-            first = 2 + index * width
+            first = FIRST_VALUE_COLUMN + index * width
             sheet.merge_range(month_row, first, month_row, first + width - 1, label, month_fmt)
             for offset, header in enumerate(self._value_headers()):
                 sheet.write(header_row, first + offset, header, header_fmt)
@@ -125,17 +128,22 @@ class SngFacturacionClienteMensualXlsx(models.AbstractModel):
         for client in report["rows"]:
             sheet.write_string(row, 0, client["code"], formats["text"])
             sheet.write_string(row, 1, client["name"], formats["text"])
+            sheet.write_string(row, 2, client["legal_name"], formats["text"])
             for index, (_label, key, _m, _h, money_fmt) in enumerate(blocks):
                 values = client["period"] if key is None else client["months"].get(key, {})
-                self._write_values(sheet, row, 2 + index * width, values, money_fmt)
+                self._write_values(
+                    sheet, row, FIRST_VALUE_COLUMN + index * width, values, money_fmt
+                )
             row += 1
 
         # Total general
         totals = report["totals"]
-        sheet.merge_range(row, 0, row, 1, _("TOTAL GENERAL :"), formats["total_label"])
+        sheet.merge_range(row, 0, row, FIRST_VALUE_COLUMN - 1, _("TOTAL GENERAL :"), formats["total_label"])
         for index, (_label, key, _m, _h, _money) in enumerate(blocks):
             values = totals["period"] if key is None else totals["months"].get(key, {})
-            self._write_values(sheet, row, 2 + index * width, values, formats["total"])
+            self._write_values(
+                sheet, row, FIRST_VALUE_COLUMN + index * width, values, formats["total"]
+            )
 
-        sheet.freeze_panes(header_row + 1, 2)
+        sheet.freeze_panes(header_row + 1, FIRST_VALUE_COLUMN)
         sheet.autofilter(header_row, 0, max(row - 1, header_row), last_column)

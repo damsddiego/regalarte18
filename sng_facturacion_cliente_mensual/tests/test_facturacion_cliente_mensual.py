@@ -178,6 +178,7 @@ class TestFacturacionClienteMensual(TransactionCase):
         row = self._row(data, self.customer_big)
         self.assertEqual(row["code"], "99001")
         self.assertEqual(row["name"], "TIENDA GRANDE")
+        self.assertEqual(row["legal_name"], "CLIENTE GRANDE S.A.")
 
         jan = row["months"][(2027, 1)]
         self.assertAlmostEqual(jan["subtotal"], 1000.0)
@@ -206,6 +207,7 @@ class TestFacturacionClienteMensual(TransactionCase):
     def test_name_falls_back_and_draft_excluded(self):
         row = self._row(self._wizard()._get_report_data(), self.customer_small)
         self.assertEqual(row["name"], "CLIENTE PEQUEÑO S.A.")
+        self.assertEqual(row["legal_name"], "CLIENTE PEQUEÑO S.A.")
         self.assertAlmostEqual(row["period"]["subtotal"], 50.0)
 
     def test_filters(self):
@@ -245,16 +247,17 @@ class TestFacturacionClienteMensual(TransactionCase):
         self.assertEqual(report_type, "xlsx")
         sheet = load_workbook(BytesIO(content)).active
         self.assertEqual(sheet["A2"].value, "FACTURACIÓN POR CLIENTE MENSUAL DETALLADO")
-        self.assertEqual(sheet["C4"].value, "ENERO 2027")
-        self.assertEqual(sheet["I4"].value, "FEBRERO 2027")
-        self.assertEqual(sheet["O4"].value, "TOTAL PERÍODO")
+        self.assertEqual(sheet["D4"].value, "ENERO 2027")
+        self.assertEqual(sheet["J4"].value, "FEBRERO 2027")
+        self.assertEqual(sheet["P4"].value, "TOTAL PERÍODO")
         self.assertEqual(
-            [sheet.cell(5, c).value for c in range(1, 9)],
-            ["Código cliente", "Nombre comercial", "Subtotal", "Descuento",
+            [sheet.cell(5, c).value for c in range(1, 10)],
+            ["Código cliente", "Nombre comercial", "Nombre tributario", "Subtotal", "Descuento",
              "Notas de crédito", "VNAI", "Impuesto", "Total"],
         )
         self.assertEqual(sheet["A6"].value, "99001")
         self.assertEqual(sheet["B6"].value, "TIENDA GRANDE")
+        self.assertEqual(sheet["C6"].value, "CLIENTE GRANDE S.A.")
         self.assertEqual(sheet["A8"].value, "TOTAL GENERAL :")
-        self.assertAlmostEqual(sheet["T8"].value, sheet["T6"].value + sheet["T7"].value)
-        self.assertAlmostEqual(sheet["F6"].value, 900.0)
+        self.assertAlmostEqual(sheet["U8"].value, sheet["U6"].value + sheet["U7"].value)
+        self.assertAlmostEqual(sheet["G6"].value, 900.0)

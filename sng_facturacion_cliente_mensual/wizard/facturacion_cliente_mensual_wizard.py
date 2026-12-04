@@ -199,7 +199,7 @@ class SngFacturacionClienteMensualWizard(models.TransientModel):
         """Estructura del reporte.
 
         Devuelve ``months`` (lista de meses), ``rows`` (un dict por cliente
-        comercial con ``code``, ``name``, ``months`` {key: valores} y
+        comercial con ``code``, ``name``, ``legal_name``, ``months`` {key: valores} y
         ``period``) ordenadas por total del período descendente, y
         ``totals`` con los totales por mes y del período.
         """
@@ -218,6 +218,8 @@ class SngFacturacionClienteMensualWizard(models.TransientModel):
                     "partner": partner,
                     "code": self._partner_code(partner),
                     "name": partner.commercial_name or partner.name or "",
+                    # Razón social (nombre tributario) del cliente comercial.
+                    "legal_name": partner.name or "",
                     "months": defaultdict(_empty_values),
                 }
             date = move.invoice_date
