@@ -22,11 +22,29 @@ class CycleCountCapture(models.Model):
     event = fields.Selection([("capture", "Captura"), ("review", "Visto bueno"),
                               ("recount", "Solicitar reconteo"), ("migration", "Migración")], required=True)
     reason = fields.Text(string="Motivo")
+    dispositivo_id = fields.Many2one("sng.inventario.dispositivo", string="Tableta", readonly=True,
+                                     index="btree_not_null", ondelete="restrict")
+    sng_uuid = fields.Char(string="Identificador de la app", readonly=True, copy=False, index="btree_not_null")
+
+    _sql_constraints = [
+        ("sng_uuid_unique", "unique(sng_uuid)", "Esa captura de la app ya fue registrada."),
+    ]
 
     @api.model_create_multi
     def create(self, vals_list):
         if not self.env.su:
             raise AccessError(_("La auditoría solo puede registrarla el servidor."))
+        # La API de la app pasa (tableta, uuid) en el contexto. Se exige un
+        # registro real de tableta, que no se puede fabricar desde un RPC
+        # (el contexto que llega por JSON solo trae listas y textos).
+        origen = self.env.context.get("_sng_cycle_app_captura")
+        if isinstance(origen, tuple) and len(origen) == 2 \
+                and isinstance(origen[0], models.BaseModel) \
+                and origen[0]._name == "sng.inventario.dispositivo":
+            dispositivo, uuid = origen
+            for vals in vals_list:
+                if vals.get("event") == "capture":
+                    vals.update(dispositivo_id=dispositivo.id, sng_uuid=uuid or False)
         return super().create(vals_list)
 
     def write(self, vals):
@@ -54,6 +72,8 @@ class CycleCountLineControl(models.Model):
                                      string="Participantes del conteo", readonly=True, copy=False)
     last_counted_by_id = fields.Many2one("res.users", string="Último conteo por", readonly=True, copy=False)
     capture_ids = fields.One2many("sng.cycle.count.capture", "line_id", string="Auditoría", readonly=True)
+    last_dispositivo_id = fields.Many2one("sng.inventario.dispositivo", string="Contado en tableta",
+                                          compute="_compute_last_dispositivo")
     review_state = fields.Selection([
         ("capture", "Captura"), ("review", "Requiere revisión"),
         ("recount", "Requiere reconteo"), ("approved", "Visto bueno de Jefatura"),
@@ -66,6 +86,13 @@ class CycleCountLineControl(models.Model):
     unresolved = fields.Boolean(compute="_compute_unresolved", store=True, index=True)
     is_overdue = fields.Boolean(string="Vencido", compute="_compute_alerts", search="_search_overdue")
     is_warning = fields.Boolean(string="Próximo a vencer", compute="_compute_alerts", search="_search_warning")
+
+    @api.depends("capture_ids")
+    def _compute_last_dispositivo(self):
+        """Tableta de la última captura; vacío si la última se hizo en Odoo."""
+        for line in self:
+            capturas = line.sudo().capture_ids.filtered(lambda c: c.event == "capture")
+            line.last_dispositivo_id = capturas.sorted("id", reverse=True)[:1].dispositivo_id
 
     @api.depends("first_difference_at", "state", "cycle_count_id.state")
     def _compute_unresolved(self):

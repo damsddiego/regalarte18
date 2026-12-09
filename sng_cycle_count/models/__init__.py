@@ -8,3 +8,4 @@ from . import cycle_control
 from . import cycle_line_control
 from . import adjustment_request
 from . import cycle_migration
+from . import cycle_app

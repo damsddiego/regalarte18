@@ -230,7 +230,7 @@ def build():
                          title="Manual de conteos cíclicos Regalarte",
                          author="Diego Mora · Regalarte", subject="Operadores, Jefatura y Gerencia")
     document.build(story, onFirstPage=footer, onLaterPages=footer)
-    if document.page != 13 or any(actual != expected for _, actual, expected in document.sections):
+    if document.page != 14 or any(actual != expected for _, actual, expected in document.sections):
         raise RuntimeError(f"Revise paginación e índice: {document.page} páginas; {document.sections}")
     css = """
     :root {--dark:#245501;--green:#538D22;--red:#E52529;--cream:#F5ECD0;--ink:#292929;} * {box-sizing:border-box}

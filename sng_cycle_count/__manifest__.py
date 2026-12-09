@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 {
     "name": "Conteos Cíclicos Diarios",
-    "version": "18.0.3.0.1",
+    "version": "18.0.3.1.0",
     "category": "Inventory",
     "summary": "Automatización de conteos cíclicos diarios con selección inteligente y conciliación en tiempo real",
     "author": "SNG",
     "license": "AGPL-3",
+    # sng_inventario_movil: las tabletas de la app capturan los cíclicos (conteo ciego).
     "depends": ["stock", "product", "mail", "report_xlsx", "sng_analisis_compras",
-                "resource", "sng_inventory_adjustment_history"],
+                "resource", "sng_inventory_adjustment_history", "sng_inventario_movil"],
     "data": [
         "security/security.xml",
         "security/ir.model.access.csv",

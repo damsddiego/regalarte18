@@ -50,6 +50,7 @@
                 <field name="review_state" widget="badge"/>
                 <field name="review_reason" groups="sng_cycle_count.group_cycle_count_supervisor"/>
                 <field name="deadline_at"/>
+                <field name="last_dispositivo_id" optional="show"/>
                 <field name="is_overdue" column_invisible="True"/>
                 <field name="is_warning" column_invisible="True"/>
                 <button name="action_review_approve" string="Visto bueno" type="object" icon="fa-check-square-o"
@@ -87,12 +88,13 @@
                         <field name="first_difference_at"/><field name="deadline_at"/>
                         <field name="is_warning"/><field name="is_overdue"/>
                         <field name="counted_by_ids" widget="many2many_tags"/>
+                        <field name="last_dispositivo_id" invisible="not last_dispositivo_id"/>
                         <field name="reviewed_by_id"/><field name="reviewed_at"/>
                         <field name="applied_by_id"/><field name="applied_at"/>
                     </group>
                     <field name="capture_ids">
                         <list create="0" edit="0" delete="0">
-                            <field name="captured_at"/><field name="user_id"/><field name="event"/>
+                            <field name="captured_at"/><field name="user_id"/><field name="dispositivo_id" optional="show"/><field name="event"/>
                             <field name="theoretical_qty"/><field name="quantity"/><field name="reason"/>
                         </list>
                     </field>

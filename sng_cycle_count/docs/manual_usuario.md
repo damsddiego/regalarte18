@@ -80,6 +80,8 @@ Además, cada línea tiene su propio estado de revisión: **Captura**, **Requier
 6. Guarde y verifique que la línea diga **Contado**. Haga lo mismo con todas.
 7. Al final dele **Enviar a Jefatura** y confirme. La sesión tiene que quedar en **Revisión de Jefatura**.
 
+Sin papel: la misma sesión se puede contar con la tableta (sección 13).
+
 ### Si no hay unidades, se registra cero
 
 **Cero también es un conteo.** Escriba 0 y guarde. Si el valor ya estaba en 0 y la línea sigue **Pendiente**, dele **Marcar Contado** para que quede registrado que sí se contó. Que una línea muestre 0 no significa que ya esté contada.
@@ -444,3 +446,18 @@ Si el reconteo hubiera dado 20, igual hay que completar el cierre; simplemente n
 Cualquier duda con el proceso me escriben. Quedo atento. Saludos, **Diego Mora**
 
 **Referencia del calendario 2026:** MTSS, CARTA-MTSS-DAJ-AER-1076-2025, disponible en https://www.mtss.go.cr/temas-laborales/feriados/feriados_calendario_2026.pdf. Este manual describe los controles y nombres de pantalla de la versión vigente al 16/09/2026; lo que cada quien puede hacer depende de sus permisos.
+
+<!-- pagebreak -->
+
+# 13. Operador: contar desde la tableta
+
+La app de inventario móvil (versión 1.4.0 o más nueva) también cuenta los cíclicos, sin papel.
+
+1. En la pantalla **Conteos** de la tableta aparecen dos grupos: **Inventarios** y **Conteos cíclicos**. Toque el cíclico del día.
+2. La tableta muestra solo los productos del conteo, con los pendientes de primero. **No muestra la cantidad del sistema**: se cuenta a ciegas.
+3. Escanee cada unidad con el lector (o la cámara) o búsquela por nombre. Cada lectura suma uno; para digitar el total, toque el producto en la lista.
+4. Si un producto no tiene unidades, toque **No hay**: queda contado en cero.
+5. Un código que no es del conteo da error y no se registra.
+6. Al terminar, toque **Terminé mi conteo**. Si todo está contado, la sesión pasa sola a **Revisión de Jefatura**.
+
+En Odoo, cada captura de la tableta queda en la auditoría de la línea con el nombre de la **Tableta**, y la columna **Contado en tableta** de las líneas dice cuál contó de último. Si Jefatura pide un reconteo, el producto vuelve a aparecer pendiente en la tableta con el motivo.
