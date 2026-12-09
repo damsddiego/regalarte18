@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Base de los listados de cotizaciones y órdenes (view_order_tree / view_quotation_tree) -->
+    <record id="sale_order_tree_inherit_total_crc" model="ir.ui.view">
+        <field name="name">sale.order.list.inherit.total.crc</field>
+        <field name="model">sale.order</field>
+        <field name="inherit_id" ref="sale.sale_order_tree"/>
+        <field name="arch" type="xml">
+            <field name="amount_total" position="after">
+                <field name="company_currency_id" column_invisible="True"/>
+                <field name="amount_untaxed_company"
+                       sum="Subtotal en colones"
+                       widget="monetary"
+                       options="{'currency_field': 'company_currency_id'}"
+                       optional="show"/>
+                <field name="amount_total_company"
+                       sum="Total en colones"
+                       widget="monetary"
+                       options="{'currency_field': 'company_currency_id'}"
+                       optional="hide"/>
+            </field>
+        </field>
+    </record>
+</odoo>
