@@ -458,6 +458,7 @@ class CommissionSettlement(models.Model):
             "payment_label": self._get_payment_report_payment_label(line),
             "invoice": line.invoice_id,
             "customer": line.customer_id,
+            "customer_code": line.customer_unique_id or "",
             "source_currency": line.source_currency_id,
             "amount_applied_source": line.amount_applied_source,
             "amount_applied_untaxed_source": line.amount_applied_untaxed_source,
@@ -553,19 +554,21 @@ class CommissionSettlement(models.Model):
         sheet = workbook.add_worksheet(_("Detalle")[:31])
         sheet.set_column("A:A", 14)
         sheet.set_column("B:D", 24)
-        sheet.set_column("E:E", 36)
-        sheet.set_column("F:F", 12)
-        sheet.set_column("G:I", 18)
-        sheet.set_column("J:K", 14)
-        sheet.set_column("L:L", 12)
-        sheet.set_column("M:M", 18)
-        sheet.set_column("N:Q", 16)
-        row = self._write_payment_report_xlsx_header(sheet, formats, _("Detalle de pagos"), 16)
+        sheet.set_column("E:E", 16)
+        sheet.set_column("F:F", 36)
+        sheet.set_column("G:G", 12)
+        sheet.set_column("H:J", 18)
+        sheet.set_column("K:L", 14)
+        sheet.set_column("M:M", 12)
+        sheet.set_column("N:N", 18)
+        sheet.set_column("O:R", 16)
+        row = self._write_payment_report_xlsx_header(sheet, formats, _("Detalle de pagos"), 17)
         headers = [
             _("Fecha aplicación"),
             _("Pago"),
             _("Asiento de pago"),
             _("Factura"),
+            _("Código cliente"),
             _("Cliente"),
             _("Moneda"),
             _("Monto aplicado origen"),
@@ -588,19 +591,20 @@ class CommissionSettlement(models.Model):
             sheet.write(row, 1, detail["payment"].name if detail["payment"] else "", formats["cell"])
             sheet.write(row, 2, detail["payment_move"].name if detail["payment_move"] else "", formats["cell"])
             sheet.write(row, 3, detail["invoice"].name, formats["cell"])
-            sheet.write(row, 4, detail["customer"].display_name, formats["cell"])
-            sheet.write(row, 5, detail["source_currency"].name, formats["cell"])
-            sheet.write(row, 6, detail["amount_applied_source"], formats["number"])
-            sheet.write(row, 7, detail["amount_applied_untaxed_source"], formats["number"])
-            sheet.write(row, 8, detail["amount_applied_company"], formats["number"])
-            sheet.write(row, 9, detail["invoice_date"], formats["date"])
-            sheet.write(row, 10, detail["invoice_due_date"], formats["date"])
-            sheet.write(row, 11, detail["days_overdue"], formats["integer"])
-            sheet.write(row, 12, detail["aging_bucket_label"], formats["cell"])
-            sheet.write(row, 13, detail["base_commission_percentage"], formats["number"])
-            sheet.write(row, 14, detail["base_commission_amount"], formats["number"])
-            sheet.write(row, 15, detail["performance_factor"], formats["number"])
-            sheet.write(row, 16, detail["final_commission_amount"], formats["number"])
+            sheet.write_string(row, 4, detail["customer_code"], formats["cell"])
+            sheet.write(row, 5, detail["customer"].display_name, formats["cell"])
+            sheet.write(row, 6, detail["source_currency"].name, formats["cell"])
+            sheet.write(row, 7, detail["amount_applied_source"], formats["number"])
+            sheet.write(row, 8, detail["amount_applied_untaxed_source"], formats["number"])
+            sheet.write(row, 9, detail["amount_applied_company"], formats["number"])
+            sheet.write(row, 10, detail["invoice_date"], formats["date"])
+            sheet.write(row, 11, detail["invoice_due_date"], formats["date"])
+            sheet.write(row, 12, detail["days_overdue"], formats["integer"])
+            sheet.write(row, 13, detail["aging_bucket_label"], formats["cell"])
+            sheet.write(row, 14, detail["base_commission_percentage"], formats["number"])
+            sheet.write(row, 15, detail["base_commission_amount"], formats["number"])
+            sheet.write(row, 16, detail["performance_factor"], formats["number"])
+            sheet.write(row, 17, detail["final_commission_amount"], formats["number"])
             row += 1
 
     def _write_payment_report_xlsx_header(self, sheet, formats, title, last_col):
@@ -641,6 +645,8 @@ class CommissionSettlementLine(models.Model):
     payment_id = fields.Many2one("account.payment", string="Pago", ondelete="set null")
     payment_move_id = fields.Many2one("account.move", string="Asiento de pago", ondelete="set null")
     customer_id = fields.Many2one("res.partner", string="Cliente", required=True)
+    # Sin store: no crea columna, así el código nuevo no rompe una base que aún no tiene -u.
+    customer_unique_id = fields.Char(string="Código cliente", related="customer_id.unique_id")
     source_currency_id = fields.Many2one("res.currency", string="Moneda origen", required=True)
     applied_date = fields.Date(string="Fecha aplicación", required=True)
     invoice_date = fields.Date(string="Fecha factura")

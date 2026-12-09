@@ -235,6 +235,7 @@ En la pestaña `Detalle` verá por línea:
 - fecha de aplicación
 - factura
 - pago
+- código de cliente
 - cliente
 - bucket
 - monto aplicado sin IVA

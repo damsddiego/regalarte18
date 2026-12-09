@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 
 import calendar
+import io
 from datetime import date
 from unittest import SkipTest
+
+import openpyxl
+import xlsxwriter
 
 from odoo import Command, fields
 from odoo.exceptions import UserError, ValidationError
@@ -418,6 +422,41 @@ class TestSalesCommission(TransactionCase):
             data["details"][0]["invoice"],
             settlement.line_ids.sorted(lambda line: (line.applied_date, line.invoice_id.name, line.id))[0].invoice_id,
         )
+
+    def test_codigo_cliente_en_lineas_y_descargas(self):
+        self.customer.unique_id = "CLI-777"
+        invoice = self._create_invoice(100.0, self._make_date(1), self._make_date(20))
+        self._register_payment(invoice, 100.0, self._make_date(8))
+        self._create_target(100.0)
+
+        settlement = self._create_settlement()
+        settlement.action_generate_settlement()
+
+        self.assertEqual(settlement.line_ids.customer_unique_id, "CLI-777")
+        data = settlement._get_payment_report_data()
+        self.assertEqual(data["details"][0]["customer_code"], "CLI-777")
+
+        output = io.BytesIO()
+        workbook = xlsxwriter.Workbook(output, {"in_memory": True})
+        settlement._write_payment_report_xlsx(workbook)
+        workbook.close()
+        output.seek(0)
+        sheet = openpyxl.load_workbook(output)["Detalle"]
+        rows = [[cell.value for cell in row] for row in sheet.iter_rows()]
+        header = next(row for row in rows if "Cliente" in row)
+        detail = rows[rows.index(header) + 1]
+        self.assertEqual(header.index("Código cliente"), header.index("Cliente") - 1)
+        self.assertEqual(detail[header.index("Código cliente")], "CLI-777")
+        self.assertEqual(detail[header.index("Cliente")], self.customer.display_name)
+        self.assertEqual(header[-1], "Comisión final")
+        self.assertAlmostEqual(detail[-1], settlement.adjusted_commission_amount, places=2)
+
+        for report in (
+            "sng_sales_commission.report_commission_settlement",
+            "sng_sales_commission.report_commission_payment_detail",
+        ):
+            html = self.env["ir.actions.report"]._render_qweb_html(report, settlement.ids)[0]
+            self.assertIn(b"CLI-777", html, report)
 
     def test_payment_report_actions_return_pdf_and_excel_download(self):
         invoice = self._create_invoice(100.0, self._make_date(1), self._make_date(20))
