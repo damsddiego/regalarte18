@@ -26,25 +26,32 @@ class TestAvisosApp(TransactionCase):
 
         return enviados, patch.object(SngAppRealtime, "_avisar", falso)
 
+    def _cerrar_operacion(self):
+        """Los avisos se envían en el precommit de la transacción."""
+        self.env.cr.precommit.run()
+
     def test_cambio_de_lista_del_cliente_avisa(self):
         enviados, parche = self._capturar()
         with parche:
             self.cliente.property_product_pricelist = self.lista_usd
-        tipos = [t for t, _ in enviados]
-        self.assertIn(TIPO_CLIENTE, tipos)
-        payload = next(p for t, p in enviados if t == TIPO_CLIENTE)
-        self.assertIn(self.cliente.id, payload["partner_ids"])
+            self._cerrar_operacion()
+        # Un solo aviso aunque Odoo 18 escriba también specific_property_product_pricelist.
+        self.assertEqual([t for t, _ in enviados], [TIPO_CLIENTE])
+        self.assertEqual(enviados[0][1]["partner_ids"], [self.cliente.id])
+        self.assertIn("property_product_pricelist", enviados[0][1]["campos"])
 
     def test_cambio_irrelevante_no_avisa(self):
         enviados, parche = self._capturar()
         with parche:
             self.cliente.phone = "8888-8888"
+            self._cerrar_operacion()
         self.assertFalse(enviados)
 
     def test_archivar_cliente_avisa(self):
         enviados, parche = self._capturar()
         with parche:
             self.cliente.active = False
+            self._cerrar_operacion()
         self.assertEqual(enviados[0][0], TIPO_CLIENTE)
         self.assertIn("active", enviados[0][1]["campos"])
 
@@ -53,6 +60,7 @@ class TestAvisosApp(TransactionCase):
         enviados, parche = self._capturar()
         with parche:
             otro.unlink()
+            self._cerrar_operacion()
         self.assertEqual(enviados[-1][0], TIPO_CLIENTE_FUSIONADO)
         self.assertEqual(enviados[-1][1]["partner_ids"], [otro.id])
 
@@ -60,6 +68,7 @@ class TestAvisosApp(TransactionCase):
         enviados, parche = self._capturar()
         with parche:
             self.lista_crc.currency_id = self.usd
+            self._cerrar_operacion()
         self.assertEqual(enviados[0][0], TIPO_LISTA)
         self.assertEqual(enviados[0][1]["pricelist_ids"], [self.lista_crc.id])
 
@@ -71,8 +80,28 @@ class TestAvisosApp(TransactionCase):
             )
             item.percent_price = 10
             item.unlink()
-        self.assertEqual([t for t, _ in enviados], [TIPO_LISTA] * 3)
-        self.assertTrue(all(p["pricelist_ids"] == [self.lista_usd.id] for _, p in enviados))
+            self._cerrar_operacion()
+        # Crear, editar y borrar en la misma operación → un solo aviso.
+        self.assertEqual([t for t, _ in enviados], [TIPO_LISTA])
+        self.assertEqual(enviados[0][1]["pricelist_ids"], [self.lista_usd.id])
+
+    def test_varios_clientes_en_una_operacion_un_solo_aviso(self):
+        otro = self.env["res.partner"].create({"name": "Otro cliente app", "customer_rank": 1})
+        enviados, parche = self._capturar()
+        with parche:
+            (self.cliente | otro).write({"credit_blocking": 1000})
+            self.cliente.active = False
+            self._cerrar_operacion()
+        self.assertEqual([t for t, _ in enviados], [TIPO_CLIENTE])
+        self.assertEqual(enviados[0][1]["partner_ids"], sorted([self.cliente.id, otro.id]))
+        self.assertEqual(enviados[0][1]["campos"], ["active", "credit_blocking"])
+
+    def test_sin_commit_no_se_avisa(self):
+        enviados, parche = self._capturar()
+        with parche:
+            self.cliente.active = False
+            self.env.cr.precommit.clear()
+        self.assertFalse(enviados)
 
     def test_canal_solo_para_usuarios_internos(self):
         canales = self.env["ir.websocket"]._build_bus_channel_list([])
